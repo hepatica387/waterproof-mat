@@ -35,6 +35,10 @@ flowchart LR
 
 직원 계정은 로그인한 관리자만 생성·비활성화할 수 있다. 고객 계정과 공개 회원가입 기능은 만들지 않는다. 첫 관리자 계정은 운영자가 배포 시 안전하게 초기 생성한다. 관리자·직원은 개인 계정으로 로그인하며 공유 계정은 사용하지 않는다. 고객 예약 완료 화면에는 접수번호만 보여주고, 접수번호만으로 고객 개인정보를 조회하는 공개 API는 제공하지 않는다.
 
+직원별 스케줄 주소는 관리자가 `/staff/preview/{직원코드}` 형식으로 생성·재발급·비활성화한다. 직원코드는 화면을 구분하는 식별자이며 **로그인 수단이 아니다**. 직원은 개인 계정으로 로그인해야 하며 해당 코드의 소유자와 로그인한 직원이 일치할 때만 스케줄 API가 데이터를 반환한다. 관리자는 직원 목록에서 코드를 관리한다. `/staff/preview`는 실제 직원 주소나 고객 데이터가 없는 공통 화면 시안이다.
+
+관리자가 직원 주소를 생성하면 해당 직원에게 전달한다. 직원은 주소를 열어 본인 작업과 배정 가능한 현장을 보고 `현장 잡기`로 현장 하나를 선택한다. 서버는 직원 계정과 주소 소유자를 확인하고, 해당 현장이 아직 미배정인지 트랜잭션 안에서 검사한 뒤 `assigned_staff_id`를 기록한다. 다른 직원이 동시에 선택하면 한 명만 성공한다. `/admin/staff-links/preview`와 `/staff/preview/[code]`는 이 과정을 보여주는 동일 브라우저용 화면 시안이며, 실제 주소 전달·로그인·서버 공유 기능은 아직 없다.
+
 ## 3. 예약 상태와 업무 흐름
 
 ```mermaid
@@ -74,12 +78,14 @@ stateDiagram-v2
 | --- | --- |
 | `users` | `id`, `email/login_id`, `password_hash`, `role`, `status`, `created_at`, `last_login_at` |
 | `staff_profiles` | `user_id`, `name`, `phone`, `team`, `active` |
+| `staff_schedule_links` | `id`, `staff_user_id`, `employee_code` (유일), `active`, `created_by_admin_id`, `created_at`, `revoked_at` |
 | `reservations` | `id`, `customer_or_company_name`, `contact_phone`, `contact_email`, `address`, `parking_available`, `inquiry`, `confirmed_start`, `status`, `assigned_staff_id`, `privacy_policy_version`, `privacy_consented_at`, `version`, `created_at`, `updated_at` |
 | `services` | `id`, `name`, `active`, `sort_order` (예약 폼의 서비스 선택지) |
 | `reservation_services` | `reservation_id`, `service_id` (한 예약의 복수 서비스) |
 | `reservation_events` | `id`, `reservation_id`, `actor_user_id`, `actor_type`, `event_type`, `from_status`, `to_status`, `created_at`, `memo` |
 | `device_tokens` | `id`, `user_id`, `platform`, `push_token`, `last_seen_at`, `revoked_at` |
 | `notification_outbox` | `id`, `event_id`, `recipient_user_id`, `type`, `payload`, `status`, `attempt_count`, `next_attempt_at` |
+| `settlements` | `id`, `reservation_id`, `staff_user_id`, `amount`, `status`, `settled_at`, `settled_by_admin_id`, `created_at` (직원별 정산 기록) |
 
 `reservations`의 고객 정보는 업무상 필요한 최소 항목만 저장한다. 개인정보처리방침은 고객에게 보여준 버전과 동의 시각을 기록한다. 직원 API 응답에는 배정 업무에 필요한 연락처·주소만 제공하고 관리자 내부 메모는 제외한다. DB 변경은 Flyway 마이그레이션으로 관리한다. 예약 날짜·직원·상태에 인덱스를 둔다.
 
@@ -102,11 +108,19 @@ MVP는 별도 JWT를 브라우저 저장소에 보관하는 방식보다 **서�
 | `POST /api/admin/reservations/{id}/reject` | 관리자 | 거절 사유 저장 |
 | `PUT /api/admin/reservations/{id}/assignment` | 관리자 | 직원 배정·변경 |
 | `GET /api/admin/staff`, `POST /api/admin/staff` | 관리자 | 직원 조회·등록 |
+| `POST /api/admin/staff/{id}/schedule-link` | 관리자 | 직원별 주소 생성·재발급 |
+| `DELETE /api/admin/staff/{id}/schedule-link` | 관리자 | 주소 비활성화 |
 | `GET /api/staff/assignments` | 직원 | 내 배정 목록 |
+| `GET /api/staff/schedule/{code}` | 해당 직원 | 직원코드의 소유자를 검사한 뒤 해당 직원 일정 반환 |
+| `POST /api/staff/available-sites/{id}/claim` | 직원 | 미배정 현장을 본인에게 원자적으로 배정 |
 | `PATCH /api/staff/assignments/{id}/status` | 담당 직원 | 작업 시작·완료 |
 | `POST /api/devices`, `DELETE /api/devices/{id}` | 로그인 | 푸시 토큰 등록·해제 |
+| `GET /api/admin/settlements` | 관리자 | 직원별 시공 완료 작업과 정산 상태 조회 |
+| `POST /api/admin/settlements` | 관리자 | 완료 작업의 정산 금액·처리자·처리 시각 기록 |
 
 목록 API에는 페이지네이션을 적용하고, 상태 변경 요청에는 예약 `version` 또는 `If-Match` 값을 넣어 중복 처리와 동시 변경을 감지한다. 공개 예약 신청에는 입력 검증과 요청 속도 제한을 둔다.
+
+정산은 작업 상태와 별도로 관리한다. `COMPLETED` 작업만 정산 대상이고 관리자만 금액을 확정할 수 있다. 동일 예약·직원 조합의 중복 정산은 DB 제약으로 막는다. 정산 완료 표시는 실제 송금 성공과 동일하게 취급하지 않으며, 실제 지급 연동 여부가 정해지면 지급 상태를 별도 필드로 분리한다. 현재 `/admin/settlements/preview`는 이 흐름을 확인하는 브라우저 내 미리보기다.
 
 ## 7. Android WebView 앱 구성
 
