@@ -33,11 +33,11 @@ flowchart LR
 | 관리자 (`ADMIN`) | 신청 대기함, 예약 상세, 승인·거절, 직원 배정, 일정, 직원 관리 | 모든 예약 조회·처리, 직원 계정 생성·비활성화·배정 |
 | 직원 (`STAFF`) | 내 일정, 배정 상세, 작업 상태 | 본인에게 배정된 예약만 조회·상태 변경 |
 
-직원 계정은 로그인한 관리자만 생성·비활성화할 수 있다. 고객 계정과 공개 회원가입 기능은 만들지 않는다. 첫 관리자 계정은 운영자가 배포 시 안전하게 초기 생성한다. 관리자·직원은 개인 계정으로 로그인하며 공유 계정은 사용하지 않는다. 고객 예약 완료 화면에는 접수번호만 보여주고, 접수번호만으로 고객 개인정보를 조회하는 공개 API는 제공하지 않는다.
+직원 정보와 주소는 로그인한 관리자만 생성·비활성화할 수 있다. 고객 계정과 공개 회원가입 기능은 만들지 않는다. 첫 관리자 계정은 운영자가 배포 시 안전하게 초기 생성한다. 현재 직원은 주소 코드로 일정만 조회하며 작업 상태 변경은 제공하지 않는다. 고객 예약 완료 화면에는 접수번호만 보여주고, 접수번호만으로 고객 개인정보를 조회하는 공개 API는 제공하지 않는다.
 
-직원별 스케줄 주소는 관리자가 `/staff/preview/{직원코드}` 형식으로 생성·재발급·비활성화한다. 직원코드는 화면을 구분하는 식별자이며 **로그인 수단이 아니다**. 직원은 개인 계정으로 로그인해야 하며 해당 코드의 소유자와 로그인한 직원이 일치할 때만 스케줄 API가 데이터를 반환한다. 관리자는 직원 목록에서 코드를 관리한다. `/staff/preview`는 실제 직원 주소나 고객 데이터가 없는 공통 화면 시안이다.
+직원별 스케줄 주소는 관리자가 `/staff/preview/{직원코드}` 형식으로 생성·재발급·비활성화한다. 직원코드는 읽기 전용 일정 조회 권한을 부여하는 비밀값이다. 코드가 포함된 주소는 직원에게만 전달하며 유출 시 재발급한다. 서버는 활성 코드와 직원 상태를 확인한 뒤 해당 직원에게 배정된 일정만 반환한다.
 
-관리자가 직원 주소를 생성하면 해당 직원에게 전달한다. 직원은 주소를 열어 본인 작업과 배정 가능한 현장을 보고 `현장 잡기`로 현장 하나를 선택한다. 서버는 직원 계정과 주소 소유자를 확인하고, 해당 현장이 아직 미배정인지 트랜잭션 안에서 검사한 뒤 `assigned_staff_id`를 기록한다. 다른 직원이 동시에 선택하면 한 명만 성공한다. `/admin/staff-links/preview`와 `/staff/preview/[code]`는 이 과정을 보여주는 동일 브라우저용 화면 시안이며, 실제 주소 전달·로그인·서버 공유 기능은 아직 없다.
+관리자가 직원 주소를 생성하면 복사해서 해당 직원에게 전달한다. 직원은 주소에서 배정 일정, 완료 작업, 월간 캘린더, 고객 전화 연결을 확인한다. 현장 잡기와 작업 상태 변경은 별도 인증과 원자적 배정 처리를 설계한 후 연결한다.
 
 ## 3. 예약 상태와 업무 흐름
 
@@ -74,20 +74,24 @@ stateDiagram-v2
 
 ## 4. 데이터 모델
 
+MySQL 8 최초 생성 스크립트와 실행 순서는 [`sql/README.md`](../sql/README.md)에 정리한다. 실제 테이블 정의는 `sql/01_create_tables.sql`을 기준으로 하며, JPA는 스키마를 자동 변경하지 않고 검증만 한다.
+
 | 테이블 | 주요 필드 |
 | --- | --- |
-| `users` | `id`, `email/login_id`, `password_hash`, `role`, `status`, `created_at`, `last_login_at` |
-| `staff_profiles` | `user_id`, `name`, `phone`, `team`, `active` |
+| `users` | `id`, `login_id`, `password_hash`, `role`, `status`, `created_at`, `last_login_at` |
+| `staff_profiles` | `user_id`, `name`, `phone`, `team` (`users.status`로 계정 활성 상태 관리) |
 | `staff_schedule_links` | `id`, `staff_user_id`, `employee_code` (유일), `active`, `created_by_admin_id`, `created_at`, `revoked_at` |
-| `reservations` | `id`, `customer_or_company_name`, `contact_phone`, `contact_email`, `address`, `parking_available`, `inquiry`, `confirmed_start`, `status`, `assigned_staff_id`, `privacy_policy_version`, `privacy_consented_at`, `version`, `created_at`, `updated_at` |
+| `auth_sessions` | `id`, `user_id`, `token_hash`, `expires_at`, `revoked_at` |
+| `reservations` | `id`, `public_ref`, `customer_or_company_name`, `contact_phone`, `contact_email`, `address`, `parking_available`, `inquiry`, `confirmed_start`, `quoted_amount`, `status`, `assigned_staff_id`, `privacy_policy_version`, `privacy_consented_at`, `version`, `created_at`, `updated_at` |
 | `services` | `id`, `name`, `active`, `sort_order` (예약 폼의 서비스 선택지) |
-| `reservation_services` | `reservation_id`, `service_id` (한 예약의 복수 서비스) |
+| `reservation_services` | `reservation_id`, `service_id`, `service_name_snapshot` (한 예약의 복수 서비스) |
 | `reservation_events` | `id`, `reservation_id`, `actor_user_id`, `actor_type`, `event_type`, `from_status`, `to_status`, `created_at`, `memo` |
+| `reservation_photos` | `id`, `reservation_id`, `uploaded_by_staff_id`, `storage_key`, `original_filename`, `content_type`, `byte_size` |
 | `device_tokens` | `id`, `user_id`, `platform`, `push_token`, `last_seen_at`, `revoked_at` |
 | `notification_outbox` | `id`, `event_id`, `recipient_user_id`, `type`, `payload`, `status`, `attempt_count`, `next_attempt_at` |
-| `settlements` | `id`, `reservation_id`, `staff_user_id`, `amount`, `status`, `settled_at`, `settled_by_admin_id`, `created_at` (직원별 정산 기록) |
+| `settlements` | `id`, `reservation_id`, `staff_user_id`, `amount`, `settled_at`, `settled_by_admin_id`, `created_at` (직원별 정산 완료 기록) |
 
-`reservations`의 고객 정보는 업무상 필요한 최소 항목만 저장한다. 개인정보처리방침은 고객에게 보여준 버전과 동의 시각을 기록한다. 직원 API 응답에는 배정 업무에 필요한 연락처·주소만 제공하고 관리자 내부 메모는 제외한다. DB 변경은 Flyway 마이그레이션으로 관리한다. 예약 날짜·직원·상태에 인덱스를 둔다.
+`reservations`의 고객 정보는 업무상 필요한 최소 항목만 저장한다. 개인정보처리방침은 고객에게 보여준 버전과 동의 시각을 기록한다. 직원 API 응답에는 배정 업무에 필요한 연락처·주소만 제공하고 관리자 내부 메모는 제외한다. 현재 최초 스키마는 `sql` 폴더의 번호순 SQL로 관리하고, API 구현 시 Flyway 마이그레이션 도입을 검토한다. 예약 날짜·직원·상태에 인덱스를 둔다.
 
 ## 5. 인증과 권한 토큰
 
@@ -104,10 +108,13 @@ MVP는 별도 JWT를 브라우저 저장소에 보관하는 방식보다 **서�
 | `POST /api/auth/login`, `POST /api/auth/logout` | 공개/로그인 | 관리자·직원 세션 생성·폐기 |
 | `GET /api/me` | 로그인 | 사용자 역할·정보 |
 | `GET /api/admin/reservations` | 관리자 | 상태·날짜별 목록 |
+| `GET /api/admin/reservations/dashboard`, `GET /api/admin/reservations/calendar` | 관리자 | 대시보드 집계·기간별 확정 일정 |
 | `POST /api/admin/reservations/{id}/approve` | 관리자 | 확정 일정 입력 후 수락 |
 | `POST /api/admin/reservations/{id}/reject` | 관리자 | 거절 사유 저장 |
 | `PUT /api/admin/reservations/{id}/assignment` | 관리자 | 직원 배정·변경 |
+| `PUT /api/admin/reservations/{id}/schedule`, `POST /api/admin/reservations/{id}/cancel` | 관리자 | 확정 일정 변경·취소 |
 | `GET /api/admin/staff`, `POST /api/admin/staff` | 관리자 | 직원 조회·등록 |
+| `PATCH /api/admin/staff/{id}/status` | 관리자 | 직원 계정 활성화·비활성화 |
 | `POST /api/admin/staff/{id}/schedule-link` | 관리자 | 직원별 주소 생성·재발급 |
 | `DELETE /api/admin/staff/{id}/schedule-link` | 관리자 | 주소 비활성화 |
 | `GET /api/staff/assignments` | 직원 | 내 배정 목록 |

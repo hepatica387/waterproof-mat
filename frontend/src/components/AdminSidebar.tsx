@@ -1,4 +1,6 @@
 import styles from "./AdminSidebar.module.css";
+import AdminLogoutButton from "./AdminLogoutButton";
+import Link from "next/link";
 
 type Section = "work-list" | "calendar" | "settlements" | "staff-links";
 const links: { id: Section; label: string; href: string }[] = [
@@ -22,12 +24,13 @@ export default function AdminSidebar({ active }: { active: Section }) {
       <a href="/" className={styles.brand}>W·M <span>ADMIN</span></a>
       <nav aria-label="관리자 메뉴" className={styles.nav}>
         <p>관리자 워크스페이스</p>
-        {links.map((link) => <a key={link.id} href={link.href} className={active === link.id ? styles.active : styles.link} aria-current={active === link.id ? "page" : undefined}><Icon id={link.id} />{link.label}</a>)}
+        {links.map((link) => <Link key={link.id} href={link.href} className={active === link.id ? styles.active : styles.link} aria-current={active === link.id ? "page" : undefined}><Icon id={link.id} />{link.label}</Link>)}
       </nav>
-      <div className={styles.footer}><strong>화면 미리보기</strong><span>관리자 로그인·DB 미연결</span></div>
+      <div className={styles.footer}><strong>관리자 계정</strong><span>예약 및 직원 데이터</span><AdminLogoutButton className={styles.logout} /></div>
     </aside>
     <nav className={styles.bottomNav} aria-label="관리자 하단 메뉴">
-      {links.filter((link) => link.id !== "staff-links").map((link) => <a key={link.id} href={link.href} className={active === link.id ? styles.bottomActive : styles.bottomLink} aria-current={active === link.id ? "page" : undefined}><Icon id={link.id} /><span>{link.label}</span></a>)}
+      {links.filter((link) => link.id !== "staff-links").map((link) => <Link key={link.id} href={link.href} className={active === link.id ? styles.bottomActive : styles.bottomLink} aria-current={active === link.id ? "page" : undefined}><Icon id={link.id} /><span>{link.label}</span></Link>)}
     </nav>
+    <AdminLogoutButton className={styles.mobileLogout} />
   </>;
 }

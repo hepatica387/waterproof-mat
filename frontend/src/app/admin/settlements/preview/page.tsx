@@ -1,62 +1,47 @@
 "use client";
-
-import { useEffect, useMemo, useState } from "react";
-import { readCompletions, type CompletionMap } from "../../../../lib/completion-preview";
-import { readSettlements, saveSettlement, type SettlementMap } from "../../../../lib/settlement-preview";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import AdminSidebar from "../../../../components/AdminSidebar";
-import styles from "./page.module.css";
+import { adminApi, dateTime, won, type Page, type Settlement, type Staff } from "../../../../lib/admin-api";
+import styles from "../../../../components/AdminData.module.css";
 
-type SettlementJob = { id: string; staffId: string; title: string; customer: string; workDate: string; initiallyComplete: boolean };
-const staff = [
-  { id: "staff-kim", name: "김민수", role: "팀장" },
-  { id: "staff-lee", name: "이서준", role: "시공 담당" },
-];
-const jobs: SettlementJob[] = [
-  { id: "WM-2401", staffId: "staff-kim", title: "에어컨 분해청소", customer: "이지은", workDate: "2026.12.04", initiallyComplete: true },
-  { id: "WM-2402", staffId: "staff-kim", title: "욕실/주방 나노코팅", customer: "정우성", workDate: "2026.12.04", initiallyComplete: false },
-  { id: "WM-2403", staffId: "staff-kim", title: "방수 매트 설치 상담", customer: "김하늘", workDate: "2026.12.04", initiallyComplete: false },
-  { id: "WM-2501", staffId: "staff-lee", title: "방수 매트 설치", customer: "박지현", workDate: "2026.12.03", initiallyComplete: true },
-];
-const money = (value: number) => new Intl.NumberFormat("ko-KR").format(value);
-
-export default function SettlementPreview() {
-  const [selectedStaff, setSelectedStaff] = useState(staff[0].id);
-  const [completions, setCompletions] = useState<CompletionMap>({});
-  const [settlements, setSettlements] = useState<SettlementMap>({});
-  const [amounts, setAmounts] = useState<Record<string, string>>({});
-  const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    const refresh = () => { setCompletions(readCompletions()); setSettlements(readSettlements()); };
-    refresh();
-    window.addEventListener("storage", refresh);
-    window.addEventListener("focus", refresh);
-    return () => { window.removeEventListener("storage", refresh); window.removeEventListener("focus", refresh); };
-  }, []);
-
-  const completedJobs = useMemo(() => jobs.filter((job) => job.initiallyComplete || !!completions[job.id]), [completions]);
-  const currentJobs = completedJobs.filter((job) => job.staffId === selectedStaff);
-  const currentStaff = staff.find((person) => person.id === selectedStaff) ?? staff[0];
-  const settledTotal = currentJobs.reduce((sum, job) => sum + (settlements[job.id]?.amount ?? 0), 0);
-  const pendingCount = currentJobs.filter((job) => !settlements[job.id]).length;
-
-  function settle(job: SettlementJob) {
-    if (!completedJobs.some((item) => item.id === job.id) || settlements[job.id]) return;
-    const amount = Number(amounts[job.id]);
-    if (!Number.isSafeInteger(amount) || amount <= 0) {
-      setMessage(`${job.id}: 정산 금액을 1원 이상의 정수로 입력해 주세요.`);
-      return;
-    }
-    setSettlements(saveSettlement(job.id, amount));
-    setMessage(`${job.id} 작업을 미리보기에서 정산 완료로 표시했습니다. 실제 지급은 이루어지지 않았습니다.`);
+export default function SettlementsPage() {
+  const [rows, setRows] = useState<Settlement[]>([]);
+  const [staff, setStaff] = useState<Staff[]>([]);
+  const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [jobs, employees] = await Promise.allSettled([
+        adminApi<Page<Settlement>>(`/settlements?page=${page}&size=20${filter ? `&staffId=${filter}` : ""}`),
+        adminApi<Page<Staff>>("/staff?size=100"),
+      ]);
+      if (jobs.status === "fulfilled") { setRows(jobs.value.items ?? []); setTotalPages(jobs.value.totalPages ?? 0); }
+      if (employees.status === "fulfilled") setStaff(employees.value.items ?? []);
+      setError(jobs.status === "rejected" ? "정산 내역을 불러오지 못했습니다." : employees.status === "rejected" ? "직원 목록을 불러오지 못했습니다." : "");
+    } finally { setLoading(false); }
+  }, [filter, page]);
+  useEffect(() => { void load(); }, [load]);
+  async function settle(row: Settlement) {
+    const input = window.prompt("정산 금액(원)을 입력해 주세요.");
+    if (input === null) return;
+    const amount = Number(input);
+    if (!input.trim() || !Number.isFinite(amount) || amount < 0) { setError("정산 금액을 확인해 주세요."); return; }
+    setBusy(true);
+    try { await adminApi("/settlements", { method: "POST", body: JSON.stringify({ reservationId: row.reservationId, amount }) }); await load(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "정산하지 못했습니다."); }
+    finally { setBusy(false); }
   }
-
-  return <main className={styles.page}>
-    <AdminSidebar active="settlements" />
-    <div className={styles.main}><header className={styles.header}><div><span>OPERATIONS / SETTLEMENTS</span><h1>직원 정산 관리</h1><p>시공 완료된 작업을 직원별로 확인하고 금액을 기록합니다.</p></div><a href="/admin/preview">작업 현황 보기 ↗</a></header>
-      <div className={styles.notice}>예시 데이터입니다. 정산 완료 표시는 현재 브라우저에만 저장됩니다. 실제 지급·DB 저장·직원별 권한은 연결되지 않았습니다.</div>
-      <div className={styles.layout}><section className={styles.staffPanel} aria-label="직원 선택"><div className={styles.panelIntro}><span>STAFF</span><h2>직원별 정산</h2></div>{staff.map((person) => { const completed = completedJobs.filter((job) => job.staffId === person.id); const pending = completed.filter((job) => !settlements[job.id]).length; return <button type="button" key={person.id} className={`${styles.staffCard} ${selectedStaff === person.id ? styles.selected : ""}`} onClick={() => { setSelectedStaff(person.id); setMessage(""); }} aria-pressed={selectedStaff === person.id}><span className={styles.avatar}>{person.name.slice(0, 1)}</span><span><strong>{person.name}</strong><small>{person.role} · 완료 {completed.length}건</small></span><b>{pending ? `정산 대기 ${pending}` : "정산 완료"}</b></button>; })}</section>
-        <section className={styles.settlementPanel} aria-labelledby="settlement-title"><div className={styles.panelHead}><div><span>SETTLEMENT DETAILS</span><h2 id="settlement-title">{currentStaff.name} {currentStaff.role}</h2></div><small>시공 완료 작업만 표시</small></div><div className={styles.metrics}><div><span>완료 작업</span><strong>{currentJobs.length}<small>건</small></strong></div><div><span>정산 대기</span><strong>{pendingCount}<small>건</small></strong></div><div><span>정산 완료 금액</span><strong>{money(settledTotal)}<small>원</small></strong></div></div>{currentJobs.length ? <div className={styles.jobList}>{currentJobs.map((job) => { const record = settlements[job.id]; return <article key={job.id} className={styles.job}><div className={styles.jobTop}><span>{job.id} · {job.workDate}</span><b className={record ? styles.done : styles.pending}>{record ? "정산 완료" : "정산 대기"}</b></div><h3>{job.title}</h3><p>고객: {job.customer} · 담당: {currentStaff.name}</p>{record ? <div className={styles.settled}><strong>{money(record.amount)}원</strong><span>완료 기록: {new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(record.settledAt))}</span></div> : <div className={styles.entry}><label htmlFor={`amount-${job.id}`}>정산 금액</label><div><input id={`amount-${job.id}`} type="number" min="1" step="1" inputMode="numeric" placeholder="금액 입력" value={amounts[job.id] ?? ""} onChange={(event) => setAmounts((current) => ({ ...current, [job.id]: event.target.value }))} /><span>원</span><button type="button" onClick={() => settle(job)}>정산 완료</button></div></div>}</article>; })}</div> : <div className={styles.empty}>시공 완료된 작업이 없습니다. 직원이 작업을 완료하면 이곳에 나타납니다.</div>}{message && <p className={styles.message} role="status">{message}</p>}</section></div>
-    </div>
-  </main>;
+  return <main className={styles.page}><AdminSidebar active="settlements" /><div className={styles.content}>
+    <header className={styles.header}><div><h1>직원 정산 관리</h1><p>시공 완료된 작업을 직원별로 정산합니다.</p></div><Link href="/admin/preview">작업 목록 ↗</Link></header>
+    {error && <p className={styles.error} role="alert">{error} <button onClick={() => void load()}>다시 시도</button></p>}
+    <div className={styles.toolbar}><label>직원 선택 <select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); }}><option value="">전체 직원</option>{staff.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><button onClick={() => void load()}>새로고침</button></div>
+    <section className={styles.panel}><div className={styles.scroll}><table className={styles.table}><thead><tr><th>예약 번호</th><th>고객</th><th>직원</th><th>작업 일정</th><th>정산 금액</th><th>상태</th></tr></thead><tbody>{rows.map((row) => <tr key={row.reservationId}><td>{row.publicRef}</td><td>{row.customerOrCompanyName}</td><td>{staff.find((person) => person.id === row.staffId)?.name ?? row.staffId}</td><td>{dateTime(row.confirmedStart)}</td><td>{won(row.amount)}</td><td>{row.settledAt ? `정산 완료 · ${dateTime(row.settledAt)}` : <button disabled={busy} onClick={() => void settle(row)}>정산하기</button>}</td></tr>)}</tbody></table></div>{loading ? <p className={styles.empty}>정산 내역을 불러오는 중입니다.</p> : !error && !rows.length && <p className={styles.empty}>정산할 완료 작업이 없습니다.</p>}</section>
+    {totalPages > 1 && <div className={styles.pagination}><button disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {totalPages}</span><button disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>다음</button></div>}
+  </div></main>;
 }

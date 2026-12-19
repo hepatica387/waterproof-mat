@@ -1,70 +1,172 @@
-﻿"use client";
+"use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { readCompletions, type CompletionMap } from "../../../lib/completion-preview";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AdminSidebar from "../../../components/AdminSidebar";
-import { assignmentKey, engineers, readAssignmentOverrides, reservations, type Reservation, type ReservationStatus as Status } from "../../../lib/admin-demo-data";
+import { adminApi, won, type Dashboard, type Page, type Reservation, type Staff } from "../../../lib/admin-api";
 import styles from "./page.module.css";
 
-type Filter = "전체" | "배정대기" | "진행중" | "완료";
-const money = (amount: number) => `${new Intl.NumberFormat("ko-KR").format(amount)}원`;
+type Stage = "all" | "waiting" | "progress" | "completed";
+type ReservationDetail = { reservation: Reservation & { contactEmail: string; addressDetail: string | null; parkingAvailable: boolean; inquiry: string | null } };
+const filters: { value: Stage; label: string }[] = [
+  { value: "all", label: "전체" },
+  { value: "waiting", label: "배정대기" },
+  { value: "progress", label: "진행중" },
+  { value: "completed", label: "완료" },
+];
+const statusText: Record<string, string> = {
+  REQUESTED: "예약접수 (배정대기)", APPROVED: "기사배정 대기",
+  ASSIGNED: "기사배정 완료", IN_PROGRESS: "현장 시공중",
+  COMPLETED: "시공 완료", REJECTED: "예약 거절", CANCELLED: "예약 취소",
+};
+const statusClass: Record<string, string> = {
+  REQUESTED: "requested", APPROVED: "waiting", ASSIGNED: "assigned",
+  IN_PROGRESS: "progress", COMPLETED: "completed", REJECTED: "closed", CANCELLED: "closed",
+};
+const formatDate = (value: string | null) => value ? value.replace("T", " ").slice(0, 16) : "일정 미정";
+const dateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
-export default function AdminPreview() {
-  const [completions, setCompletions] = useState<CompletionMap>({});
-  const [assignments, setAssignments] = useState<Record<string, string>>({});
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [filter, setFilter] = useState<Filter>("전체");
-  const [query, setQuery] = useState("");
-  const [message, setMessage] = useState("");
+export default function AdminWorkList() {
+  const [summary, setSummary] = useState<Dashboard | null>(null);
+  const [rows, setRows] = useState<Reservation[]>([]);
+  const [staff, setStaff] = useState<Staff[]>([]);
+  const [draftStaff, setDraftStaff] = useState<Record<number, number>>({});
+  const [stage, setStage] = useState<Stage>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [totalPages, setTotalPages] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [detail, setDetail] = useState<ReservationDetail | null>(null);
+  const [detailError, setDetailError] = useState("");
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [scheduling, setScheduling] = useState<Reservation | null>(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [selectedDate, setSelectedDate] = useState("");
+  const [selectedTime, setSelectedTime] = useState("09:00");
+  const [quotedAmountInput, setQuotedAmountInput] = useState("");
+  const lastLoad = useRef("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const query = new URLSearchParams({ page: String(page), size: "20" });
+    if (stage !== "all") query.set("stage", stage);
+    if (search) query.set("q", search);
+    const [reservations, employees, dashboard] = await Promise.allSettled([
+      adminApi<Page<Reservation>>(`/reservations?${query}`),
+      adminApi<Page<Staff>>("/staff?size=100"),
+      adminApi<Dashboard>("/reservations/dashboard"),
+    ]);
+    if (reservations.status === "fulfilled") {
+      setRows(reservations.value.items ?? []);
+      setTotalPages(reservations.value.totalPages ?? 0);
+    }
+    if (employees.status === "fulfilled") setStaff(employees.value.items ?? []);
+    if (dashboard.status === "fulfilled") setSummary(dashboard.value);
+    setError(reservations.status === "rejected" ? "예약 목록을 불러오지 못했습니다."
+      : employees.status === "rejected" ? "직원 목록을 불러오지 못했습니다."
+      : dashboard.status === "rejected" ? "예약 요약을 불러오지 못했습니다." : "");
+    setLoading(false);
+  }, [page, stage, search]);
 
   useEffect(() => {
-    const refresh = () => {
-      setCompletions(readCompletions());
-      setAssignments(readAssignmentOverrides());
+    const key = `${page}|${stage}|${search}`;
+    if (lastLoad.current === key) return;
+    lastLoad.current = key;
+    void load();
+  }, [load, page, stage, search]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setPage(0); setSearch(searchInput.trim()); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    if (!detail && !detailLoading && !detailError) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setDetail(null); setDetailError(""); setDetailLoading(false); }
     };
-    refresh();
-    window.addEventListener("storage", refresh);
-    window.addEventListener("focus", refresh);
-    return () => { window.removeEventListener("storage", refresh); window.removeEventListener("focus", refresh); };
-  }, []);
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [detail, detailLoading, detailError]);
 
-  function statusOf(item: Reservation): Status {
-    if (completions[item.id]) return "시공 완료";
-    if (assignments[item.id] && item.initialStatus === "예약접수 (배정대기)") return "기사배정 완료";
-    return item.initialStatus;
-  }
-  const filtered = useMemo(() => reservations.filter((item) => {
-    const status = completions[item.id] ? "시공 완료" : assignments[item.id] && item.initialStatus === "예약접수 (배정대기)" ? "기사배정 완료" : item.initialStatus;
-    const matchesFilter = filter === "전체" || filter === "배정대기" && status === "예약접수 (배정대기)" || filter === "진행중" && (status === "기사배정 완료" || status === "현장 시공중") || filter === "완료" && status === "시공 완료";
-    const text = `${item.customer} ${item.service} ${item.address} ${item.id}`.toLowerCase();
-    return matchesFilter && text.includes(query.trim().toLowerCase());
-  }), [assignments, completions, filter, query]);
-  const completedCount = reservations.filter((item) => statusOf(item) === "시공 완료").length;
-  const waitingCount = reservations.filter((item) => statusOf(item) === "예약접수 (배정대기)").length;
-  const total = reservations.reduce((sum, item) => sum + item.amount, 0);
-  const revenue = [
-    { label: "에어컨 분해청소", amount: 170000, color: "#2368de" },
-    { label: "욕실/주방 나노코팅", amount: 460000, color: "#19b69e" },
-    { label: "욕실 힐링 환풍기 교체", amount: 480000, color: "#2368de" },
-    { label: "층간소음매트 맞춤시공", amount: 1190000, color: "#19b69e" },
-  ];
-
-  function assign(item: Reservation) {
-    const staff = drafts[item.id] ?? assignments[item.id] ?? item.staff;
-    if (!staff) { setMessage("배정할 직원을 먼저 선택해 주세요."); return; }
-    const updated = { ...assignments, [item.id]: staff };
-    window.localStorage.setItem(assignmentKey, JSON.stringify(updated));
-    setAssignments(updated);
-    setMessage(`${item.id} 예약을 ${staff} 직원에게 배정한 미리보기입니다. 실제 직원 화면에는 공유되지 않습니다.`);
+  async function openDetail(id: number) {
+    setDetail(null);
+    setDetailError("");
+    setDetailLoading(true);
+    try { setDetail(await adminApi<ReservationDetail>(`/reservations/${id}`)); }
+    catch { setDetailError("예약 상세 정보를 불러오지 못했습니다."); }
+    finally { setDetailLoading(false); }
   }
 
-  return <main className={styles.page}>
-    <AdminSidebar active="work-list" />
-    <div className={styles.content}><header className={styles.header}><div><span>OPERATIONS / WORK LIST</span><h1>통합 예약 및 기사 배정 관리</h1><p>예약 접수부터 시공 완료까지 현황을 확인합니다.</p></div><div className={styles.headerActions}><a href="/admin/staff-links/preview">직원 주소 관리 ↗</a><a href="/staff/preview">직원 화면 보기 ↗</a></div></header><div className={styles.notice}>참고 화면의 예시 데이터입니다. 배정과 완료 상태는 이 브라우저에만 저장되며 실제 예약·직원 계정과 연결되지 않았습니다.</div>
-      <section className={styles.metrics} aria-label="예약 현황 요약"><div><span>총 예약 접수 건수</span><strong>{reservations.length}<small>건</small></strong><p>+2건 오늘 신규 · 예시</p></div><div><span>기사 배정 대기</span><strong className={styles.orange}>{waitingCount}<small>건</small></strong><p>즉시 배정 필요</p></div><div><span>시공 완료 건수</span><strong className={styles.green}>{completedCount}<small>건</small></strong><p>고객 만족도 99.2% · 예시</p></div><div><span>누적 예약 매출액</span><strong className={styles.blue}>{money(total)}</strong><p>예약 견적 합계 · 예시</p></div></section>
-      <section className={styles.panel}><div className={styles.panelHead}><div><h2>통합 예약 및 기사 배정 관리</h2><p>배정 대기 중인 예약을 선택해 전문 엔지니어를 배정할 수 있습니다.</p></div><div className={styles.controls}><div className={styles.filters}>{(["전체", "배정대기", "진행중", "완료"] as Filter[]).map((item) => <button type="button" key={item} className={filter === item ? styles.selectedFilter : ""} onClick={() => setFilter(item)}>{item}</button>)}</div><input aria-label="고객명, 서비스, 주소 검색" placeholder="고객명, 서비스, 주소 검색" value={query} onChange={(event) => setQuery(event.target.value)} /></div></div><div className={styles.tableWrap}><table><thead><tr><th>예약번호 / 일시</th><th>고객 정보</th><th>시공 서비스 및 옵션</th><th>견적금액</th><th>진행상태</th><th>담당 기사 배정</th></tr></thead><tbody>{filtered.map((item) => { const status = statusOf(item); const currentStaff = assignments[item.id] ?? item.staff; return <tr key={item.id}><td><strong>{item.id}</strong><small>{item.date} · {item.time}</small></td><td><strong>{item.customer} <span>{item.phone}</span></strong><small>{item.address}</small></td><td><strong className={styles.serviceName}>{item.service}</strong><small>{item.detail}</small></td><td><strong>{money(item.amount)}</strong></td><td><span className={`${styles.status} ${status === "시공 완료" ? styles.done : status === "예약접수 (배정대기)" ? styles.pending : status === "현장 시공중" ? styles.progress : styles.assigned}`}>● {status}</span></td><td><div className={styles.assignment}><select aria-label={`${item.id} 담당 기사`} value={drafts[item.id] ?? currentStaff} onChange={(event) => setDrafts((old) => ({ ...old, [item.id]: event.target.value }))}><option value="">기사 선택</option>{engineers.map((engineer) => <option key={engineer.name} value={engineer.name}>{engineer.name} ({engineer.role})</option>)}</select><button type="button" onClick={() => assign(item)}>{status === "예약접수 (배정대기)" ? "즉시 배정" : "재배정"}</button></div></td></tr>; })}</tbody></table>{filtered.length === 0 && <p className={styles.empty}>조건에 맞는 예약이 없습니다.</p>}</div></section>
-      {message && <p className={styles.message} role="status">{message}</p>}
-      <div className={styles.bottomGrid}><section className={styles.panel}><div className={styles.lowerHead}><h2>4대 시공 서비스별 매출 비중</h2><small>표시된 예시 예약 합산 기준</small></div><div className={styles.revenue}>{revenue.map((item) => <div key={item.label}><div><span>{item.label}</span><strong>{money(item.amount)} <small>({Math.round(item.amount / total * 100)}%)</small></strong></div><div className={styles.bar}><span style={{ width: `${item.amount / total * 100}%`, backgroundColor: item.color }} /></div></div>)}</div></section><section className={styles.panel}><div className={styles.lowerHead}><h2>직영 엔지니어 배정 현황</h2><small>가용 인력 3명 / 총 4명</small></div><div className={styles.engineers}>{engineers.map((engineer) => <div key={engineer.name}><div><strong>{engineer.name} {engineer.role === "에어컨/환풍기" ? "팀장" : "기사"}</strong><span className={engineer.available ? styles.available : styles.unavailable}>●</span></div><p>{engineer.role}</p><small>★ {engineer.rating} · 누적 {engineer.reviews}</small><b>오늘 배정<br /><strong>{reservations.filter((item) => (assignments[item.id] ?? item.staff) === engineer.name).length}건</strong></b></div>)}</div></section></div>
-    </div>
-  </main>;
+  async function process(row: Reservation) {
+    const staffId = draftStaff[row.id] ?? row.assignedStaffId;
+    if (row.status === "REQUESTED") {
+      setScheduling(row);
+      setSelectedDate("");
+      setSelectedTime("09:00");
+      setQuotedAmountInput("");
+      setCalendarMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+      return;
+    }
+    setError("");
+    setBusyId(row.id);
+    try {
+      if (staffId && (row.status === "APPROVED" || row.status === "ASSIGNED")) {
+        await adminApi(`/reservations/${row.id}/assignment`, {
+          method: "PUT", body: JSON.stringify({ version: row.version, staffId }),
+        });
+      }
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "예약을 처리하지 못했습니다.");
+    } finally { setBusyId(null); }
+  }
+
+  async function confirmSchedule() {
+    if (!scheduling || !selectedDate) return;
+    const staffId = draftStaff[scheduling.id] ?? scheduling.assignedStaffId;
+    const quotedAmount = quotedAmountInput.trim() === "" ? null : Number(quotedAmountInput);
+    if (quotedAmount !== null && (!Number.isFinite(quotedAmount) || quotedAmount < 0)) {
+      setError("견적 금액을 확인해 주세요."); return;
+    }
+    setError("");
+    setBusyId(scheduling.id);
+    try {
+      const approved = await adminApi<Reservation>(`/reservations/${scheduling.id}/approve`, {
+        method: "POST", body: JSON.stringify({ version: scheduling.version, confirmedStart: `${selectedDate}T${selectedTime}:00`, quotedAmount }),
+      });
+      if (staffId) await adminApi(`/reservations/${scheduling.id}/assignment`, {
+        method: "PUT", body: JSON.stringify({ version: approved.version, staffId }),
+      });
+      setScheduling(null);
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "예약을 배정하지 못했습니다.");
+    } finally { setBusyId(null); }
+  }
+
+  const firstDay = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1).getDay();
+  const daysInMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate();
+
+  return <main className={styles.page}><AdminSidebar active="work-list" /><div className={styles.content}>
+    <section className={styles.metrics} aria-label="예약 현황">
+      <div><span>총 예약 접수 건수</span><strong>{summary?.totalReservations ?? "—"}건</strong></div>
+      <div><span>기사 배정 대기</span><strong>{summary?.assignmentWaiting ?? "—"}건</strong></div>
+      <div><span>시공 완료 건수</span><strong>{summary?.completed ?? "—"}건</strong></div>
+      <div><span>누적 예약 견적액</span><strong>{won(summary?.activeQuotedAmount)}</strong></div>
+    </section>
+    <section className={styles.panel}>
+      <div className={styles.panelHead}><div><h1>통합 예약 및 기사 배정 관리</h1><p>배정 대기 중인 예약을 선택하여 전문 엔지니어를 즉시 배정할 수 있습니다.</p></div><div className={styles.controls}><div className={styles.filters} aria-label="예약 상태 필터">{filters.map((filter) => <button key={filter.value} type="button" className={stage === filter.value ? styles.selectedFilter : ""} aria-pressed={stage === filter.value} onClick={() => { setStage(filter.value); setPage(0); }}>{filter.label}</button>)}</div><label className={styles.search}><span aria-hidden="true">⌕</span><input aria-label="고객명, 서비스, 주소 검색" placeholder="고객명, 서비스, 주소 검색" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} /></label></div></div>
+      {error && <div className={styles.error} role="alert">{error}<button type="button" onClick={() => void load()}>다시 시도</button></div>}
+      <div className={styles.tableWrap}><table><colgroup><col className={styles.refColumn} /><col className={styles.customerColumn} /><col className={styles.serviceColumn} /><col className={styles.amountColumn} /><col className={styles.statusColumn} /><col className={styles.staffColumn} /></colgroup><thead><tr><th>예약번호 / 일시</th><th>고객 정보</th><th>시공 서비스 및 옵션</th><th>견적금액</th><th>진행상태</th><th>담당 기사 배정</th></tr></thead><tbody>{rows.map((row) => {
+        const staffId = draftStaff[row.id] ?? row.assignedStaffId ?? 0;
+        const assignable = row.status === "REQUESTED" || row.status === "APPROVED" || row.status === "ASSIGNED";
+        return <tr key={row.id}><td><button type="button" className={styles.detailTrigger} onClick={() => void openDetail(row.id)}><strong>{row.publicRef}</strong><small>예약 정보 보기</small></button></td><td><strong>{row.customerOrCompanyName}</strong><small>{formatDate(row.confirmedStart ?? row.createdAt)}</small></td><td><strong className={styles.serviceName}>{row.services?.[0] ?? "서비스 미지정"}</strong>{(row.services?.length ?? 0) > 1 && <small>외 {row.services.length - 1}건</small>}</td><td><b>{won(row.quotedAmount)}</b></td><td><span className={`${styles.status} ${styles[statusClass[row.status] ?? "closed"]}`}><i />{statusText[row.status] ?? row.status}</span></td><td><div className={styles.assignment}>{assignable ? <><select aria-label={`${row.publicRef} 담당 직원`} value={staffId} disabled={busyId === row.id || staff.length === 0} onChange={(event) => setDraftStaff((current) => ({ ...current, [row.id]: Number(event.target.value) }))}><option value={0}>직원 선택</option>{staff.filter((person) => person.status === "ACTIVE").map((person) => <option value={person.id} key={person.id}>{person.name} {person.position ? `(${person.position})` : ""}</option>)}</select><button type="button" className={row.status === "REQUESTED" ? styles.primaryAction : ""} disabled={busyId !== null || (row.status !== "REQUESTED" && (!staffId || staffId === row.assignedStaffId))} onClick={() => void process(row)}>{busyId === row.id ? "처리 중…" : row.status === "REQUESTED" ? staffId ? "즉시 배정" : "예약 수락" : row.assignedStaffId ? "재배정" : "배정"}</button></> : <span className={styles.assignedName}>{staff.find((person) => person.id === row.assignedStaffId)?.name ?? "—"}</span>}</div></td></tr>;
+      })}</tbody></table>{loading && <p className={styles.empty}>예약 목록을 불러오는 중입니다.</p>}{!loading && !error && rows.length === 0 && <p className={styles.empty}>해당하는 예약이 없습니다.</p>}</div>
+    </section>
+    {totalPages > 1 && <div className={styles.pagination}><button disabled={page === 0} onClick={() => setPage(page - 1)}>이전</button><span>{page + 1} / {totalPages}</span><button disabled={page + 1 >= totalPages} onClick={() => setPage(page + 1)}>다음</button></div>}
+    {scheduling && <div className={styles.calendarBackdrop} onMouseDown={() => busyId === null && setScheduling(null)}><section className={styles.calendarDialog} role="dialog" aria-modal="true" aria-label="작업 날짜 선택" onMouseDown={(event) => event.stopPropagation()}><div className={styles.calendarDialogHead}><div><small>{scheduling.publicRef} · {scheduling.customerOrCompanyName}</small><h2>작업 날짜 선택</h2></div><button type="button" aria-label="닫기" onClick={() => setScheduling(null)} disabled={busyId !== null}>×</button></div><p className={styles.calendarHelp}>{staff.find((person) => person.id === (draftStaff[scheduling.id] ?? scheduling.assignedStaffId))?.name ?? "담당 직원 미선택"}의 작업 일정에 표시할 날짜와 시간을 선택하세요.</p><div className={styles.monthNav}><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1))}>‹</button><strong>{calendarMonth.getFullYear()}년 {calendarMonth.getMonth() + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1))}>›</button></div><div className={styles.calendarGrid}>{["일", "월", "화", "수", "목", "금", "토"].map((day) => <span className={styles.weekday} key={day}>{day}</span>)}{Array.from({ length: firstDay }, (_, index) => <span key={`empty-${index}`} />)}{Array.from({ length: daysInMonth }, (_, index) => { const date = dateKey(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), index + 1)); return <button key={date} type="button" className={selectedDate === date ? styles.selectedDay : ""} aria-pressed={selectedDate === date} onClick={() => setSelectedDate(date)}>{index + 1}</button>; })}</div><div className={styles.scheduleFields}><label>선택 날짜<input type="text" value={selectedDate || "날짜를 선택하세요"} readOnly /></label><label>작업 시작 시간<input type="time" value={selectedTime} onChange={(event) => setSelectedTime(event.target.value)} /></label><label>견적 금액 (선택)<input type="number" min="0" step="1" value={quotedAmountInput} onChange={(event) => setQuotedAmountInput(event.target.value)} placeholder="미정" /></label></div>{error && <p className={styles.scheduleError} role="alert">{error}</p>}<div className={styles.scheduleActions}><button type="button" onClick={() => setScheduling(null)} disabled={busyId !== null}>취소</button><button type="button" onClick={() => void confirmSchedule()} disabled={!selectedDate || !selectedTime || busyId !== null}>{busyId !== null ? "배정 중…" : (draftStaff[scheduling.id] ?? scheduling.assignedStaffId) ? "선택 날짜에 배정" : "예약 수락"}</button></div></section></div>}
+    {(detail || detailLoading || detailError) && <div className={styles.backdrop} onMouseDown={() => { setDetail(null); setDetailError(""); setDetailLoading(false); }}><section className={styles.detailPanel} role="dialog" aria-modal="true" aria-label="예약 상세 정보" onMouseDown={(event) => event.stopPropagation()}><div className={styles.detailHead}><div><small>예약 상세 정보</small><h2>{detail?.reservation.publicRef ?? "예약 정보"}</h2></div><button type="button" onClick={() => { setDetail(null); setDetailError(""); setDetailLoading(false); }} aria-label="닫기">×</button></div>{detailLoading && <p>불러오는 중입니다.</p>}{detailError && <p role="alert">{detailError}</p>}{detail && <dl className={styles.detailGrid}><div><dt>성함 / 업체명</dt><dd>{detail.reservation.customerOrCompanyName}</dd></div><div><dt>연락처</dt><dd><a href={`tel:${detail.reservation.contactPhone}`}>{detail.reservation.contactPhone}</a></dd></div><div><dt>이메일</dt><dd>{detail.reservation.contactEmail}</dd></div><div><dt>주소</dt><dd>{detail.reservation.address} {detail.reservation.addressDetail}</dd></div><div><dt>예약 접수</dt><dd>{formatDate(detail.reservation.createdAt)}</dd></div><div><dt>확정 일정</dt><dd>{formatDate(detail.reservation.confirmedStart)}</dd></div><div><dt>신청 서비스</dt><dd>{detail.reservation.services.length ? detail.reservation.services.join(", ") : "—"}</dd></div><div><dt>주차 여부</dt><dd>{detail.reservation.parkingAvailable ? "가능" : "불가"}</dd></div><div><dt>문의 내용</dt><dd>{detail.reservation.inquiry || "—"}</dd></div><div><dt>견적 금액</dt><dd>{won(detail.reservation.quotedAmount)}</dd></div><div><dt>진행 상태</dt><dd>{statusText[detail.reservation.status] ?? detail.reservation.status}</dd></div><div><dt>담당 직원</dt><dd>{staff.find((person) => person.id === detail.reservation.assignedStaffId)?.name ?? "미배정"}</dd></div></dl>}</section></div>}
+  </div></main>;
 }
