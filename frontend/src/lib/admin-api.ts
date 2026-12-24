@@ -1,7 +1,7 @@
 export type Page<T> = { items: T[]; page: number; totalItems: number; totalPages: number };
 export type Reservation = { id: number; publicRef: string; customerOrCompanyName: string; contactPhone: string; address: string; confirmedStart: string | null; quotedAmount: number | null; status: string; assignedStaffId: number | null; services: string[]; version: number; createdAt: string };
 export type Staff = { id: number; status: string; name: string; phone: string | null; position: string | null; employeeCode: string | null; linkActive: boolean };
-export type Settlement = { reservationId: number; publicRef: string; customerOrCompanyName: string; staffId: number; confirmedStart: string; amount: number | null; settledAt: string | null };
+export type Settlement = { reservationId: number; publicRef: string; customerOrCompanyName: string; staffId: number; confirmedStart: string; amount: number | null; settledAt: string | null; completionMemo: string | null; photoIds: number[] };
 export type Dashboard = { totalReservations: number; requested: number; assignmentWaiting: number; completed: number; activeQuotedAmount: number };
 
 export async function adminApi<T>(path: string, init?: RequestInit): Promise<T> {

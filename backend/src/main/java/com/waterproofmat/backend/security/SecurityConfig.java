@@ -37,8 +37,11 @@ public class SecurityConfig {
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/api/auth/login", "/api/auth/csrf").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/services").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/reservations/activity").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/reservations").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/staff/schedule/*").permitAll()
+                .requestMatchers(HttpMethod.POST, "/api/staff/schedule/*/jobs/*/complete").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/staff/schedule/*/jobs/*/photos/*").permitAll()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/auth/logout", "/api/me").authenticated()
                 .anyRequest().denyAll())

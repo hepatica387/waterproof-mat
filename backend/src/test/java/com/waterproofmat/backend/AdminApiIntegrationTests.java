@@ -11,12 +11,14 @@ import com.waterproofmat.backend.repo.UserRepository;
 import com.waterproofmat.backend.security.SessionService;
 import jakarta.servlet.http.Cookie;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +36,31 @@ class AdminApiIntegrationTests {
     @Autowired ServiceOptionRepository serviceOptions;
     @Autowired SessionService sessions;
     @Autowired PasswordEncoder passwords;
+
+    @Test void publicReservationActivityHidesCustomerDetails() throws Exception {
+        Reservation reservation = new Reservation();
+        reservation.publicRef = "TEST-" + UUID.randomUUID().toString().substring(0, 12);
+        reservation.customerOrCompanyName = "비공개 고객";
+        reservation.contactPhone = "01099998888";
+        reservation.contactEmail = "private@example.com";
+        reservation.address = "비공개 주소";
+        reservation.parkingAvailable = true;
+        reservation.privacyPolicyVersion = "test-v1";
+        reservation.privacyConsentedAt = LocalDateTime.now(java.time.Clock.systemUTC());
+        reservations.saveAndFlush(reservation);
+        mvc.perform(get("/api/reservations/activity"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+            .andExpect(jsonPath("$[0].customerName").value("비**"))
+            .andExpect(jsonPath("$[0].service").value("서비스 예약"))
+            .andExpect(content().string(org.hamcrest.Matchers.not(
+                org.hamcrest.Matchers.anyOf(
+                    org.hamcrest.Matchers.containsString("비공개 고객"),
+                    org.hamcrest.Matchers.containsString("01099998888"),
+                    org.hamcrest.Matchers.containsString("private@example.com"),
+                    org.hamcrest.Matchers.containsString("비공개 주소"),
+                    org.hamcrest.Matchers.containsString(reservation.publicRef)))));
+    }
 
     @Test void adminRoutesRequireAdminSession() throws Exception {
         mvc.perform(get("/api/admin/staff")).andExpect(status().isUnauthorized());
@@ -220,6 +247,22 @@ class AdminApiIntegrationTests {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.jobs[0].publicRef").value(ref))
             .andExpect(jsonPath("$.jobs[0].customerName").value("예약 고객"));
+        byte[] image = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
+        MockMultipartFile photo = new MockMultipartFile("photos", "site.png", "image/png", image);
+        mvc.perform(multipart("/api/staff/schedule/{code}/jobs/{id}/complete", code, reservation.id)
+                .file(photo).param("memo", "Work completed").with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("COMPLETED"))
+            .andExpect(jsonPath("$.completionMemo").value("Work completed"))
+            .andExpect(jsonPath("$.photoIds.length()").value(1));
+        mvc.perform(get("/api/admin/settlements").cookie(adminSession).param("staffId", staffId.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].reservationId").value(reservation.id))
+            .andExpect(jsonPath("$.items[0].completionMemo").value("Work completed"))
+            .andExpect(jsonPath("$.items[0].photoIds.length()").value(1));
+        mvc.perform(multipart("/api/staff/schedule/{code}/jobs/{id}/complete", code, reservation.id)
+                .file(photo).with(csrf()))
+            .andExpect(status().isConflict());
     }
 
     private UserAccount user(String role) {

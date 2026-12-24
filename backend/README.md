@@ -46,6 +46,7 @@ Spring Boot 4 / JPA / MySQL 8 기반입니다. 테이블은 프로젝트 루트�
 | `DELETE` | `/api/admin/staff/{id}/schedule-link` | 직원 주소 비활성화 |
 | `GET` | `/api/admin/settlements?staffId=&page=0&size=20` | 완료 작업과 정산 금액 조회 |
 | `POST` | `/api/reservations` | 비회원 고객 예약 접수. CSRF 토큰과 개인정보 수집·이용 동의 필요 |
+| `GET` | `/api/reservations/activity` | 최근 예약 10건의 마스킹 고객명·서비스·예약일·확정 일정 조회 |
 | `GET` | `/api/services` | 현재 예약 가능한 서비스 선택지 조회 |
 | `GET` | `/api/staff/schedule/{code}` | 활성 직원코드로 해당 직원의 배정·완료 일정 조회 |
 | `POST` | `/api/admin/settlements` | `reservationId`, `amount`로 완료 작업 정산 |
@@ -53,3 +54,8 @@ Spring Boot 4 / JPA / MySQL 8 기반입니다. 테이블은 프로젝트 루트�
 목록 응답은 `items`, `page`, `size`, `totalItems`, `totalPages` 구조입니다. 예약 변경 요청의 `version`은 조회 응답에 있는 값을 사용합니다. 다른 관리자가 먼저 변경했다면 `409 Conflict`를 반환합니다. 정산은 완료된 예약에만 가능하며 동일 예약의 중복 정산도 `409`로 막습니다.
 
 고객 예약 폼은 실제 DB에 접수되며 관리자 작업 목록과 연결됩니다. 관리자가 예약을 수락해 일정을 확정한 다음 직원에게 배정하면, 해당 직원 주소의 일정에 표시됩니다. 직원의 작업 상태 변경 API는 아직 연결되지 않았습니다.
+## 직원 작업 완료 자료
+
+직원은 `POST /api/staff/schedule/{code}/jobs/{jobId}/complete`에 `multipart/form-data`로 `photos`(JPG 또는 PNG, 1~5장, 장당 최대 5MB)와 선택 항목 `memo`(최대 500자)를 보냅니다. 본인에게 배정된 작업만 완료할 수 있습니다. 완료되면 관리자 `GET /api/admin/settlements`의 정산 대기 목록에 나타납니다.
+
+현장 사진은 기본적으로 백엔드 실행 위치의 `./data/photos`에 저장됩니다. 배포 환경에서는 `APP_PHOTOS_STORAGE_PATH`로 영구 저장 경로를 지정하세요. 사진 메타데이터는 기존 `reservation_photos` 테이블에 저장됩니다.

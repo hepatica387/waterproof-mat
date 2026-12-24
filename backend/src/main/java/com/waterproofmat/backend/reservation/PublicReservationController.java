@@ -19,6 +19,11 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,25 +37,52 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/reservations")
 public class PublicReservationController {
     public record CreateRequest(
-        @NotBlank @Size(max = 120) String customerName,
-        @NotBlank @Size(max = 30) String phone,
-        @NotBlank @Email @Size(max = 254) String email,
-        @NotBlank @Size(max = 255) String address,
-        @NotEmpty @Size(max = 10) List<@NotBlank String> services,
-        @NotNull Boolean parkingAvailable,
-        @Size(max = 2000) String inquiry,
-        @AssertTrue boolean privacyConsent) {}
-    public record Receipt(String publicRef, String status) {}
+            @NotBlank @Size(max = 120) String customerName,
+            @NotBlank @Size(max = 30) String phone,
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotBlank @Size(max = 255) String address,
+            @NotEmpty @Size(max = 10) List<@NotBlank String> services,
+            @NotNull Boolean parkingAvailable,
+            @Size(max = 2000) String inquiry,
+            @AssertTrue boolean privacyConsent) {
+    }
+
+    public record Receipt(String publicRef, String status) {
+    }
+
+    public record ActivityItem(String customerName, String service, LocalDateTime createdAt,
+            LocalDateTime confirmedStart) {
+    }
+
     private final ReservationRepository reservations;
     private final ReservationServiceRepository selectedServices;
     private final ServiceOptionRepository serviceOptions;
     private final ReservationEventRepository events;
 
     public PublicReservationController(ReservationRepository reservations,
-        ReservationServiceRepository selectedServices, ServiceOptionRepository serviceOptions,
-        ReservationEventRepository events) {
-        this.reservations = reservations; this.selectedServices = selectedServices;
-        this.serviceOptions = serviceOptions; this.events = events;
+            ReservationServiceRepository selectedServices, ServiceOptionRepository serviceOptions,
+            ReservationEventRepository events) {
+        this.reservations = reservations;
+        this.selectedServices = selectedServices;
+        this.serviceOptions = serviceOptions;
+        this.events = events;
+    }
+
+    @GetMapping("/activity")
+    @Transactional(readOnly = true)
+    public ResponseEntity<List<ActivityItem>> activity() {
+        var page = PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt", "id"));
+        List<ActivityItem> items = reservations
+                .findAll((root, query, cb) -> root.get("status")
+                        .in("REQUESTED", "APPROVED", "ASSIGNED", "IN_PROGRESS", "COMPLETED"), page)
+                .stream().map(reservation -> {
+                    String name = reservation.customerOrCompanyName;
+                    String maskedName = name.substring(0, name.offsetByCodePoints(0, 1)) + "**";
+                    String service = selectedServices.findByReservationId(reservation.id).stream()
+                            .findFirst().map(item -> item.serviceNameSnapshot).orElse("서비스 예약");
+                    return new ActivityItem(maskedName, service, reservation.createdAt, reservation.confirmedStart);
+                }).toList();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(items);
     }
 
     @PostMapping
@@ -70,7 +102,8 @@ public class PublicReservationController {
         reservation.contactEmail = request.email().trim();
         reservation.address = request.address().trim();
         reservation.parkingAvailable = request.parkingAvailable();
-        reservation.inquiry = request.inquiry() == null || request.inquiry().isBlank() ? null : request.inquiry().trim();
+        reservation.inquiry = request.inquiry() == null || request.inquiry().isBlank() ? null
+                : request.inquiry().trim();
         reservation.privacyPolicyVersion = "reservation-v1-1year";
         reservation.privacyConsentedAt = LocalDateTime.now(java.time.Clock.systemUTC());
         reservations.saveAndFlush(reservation);
